@@ -25,10 +25,41 @@ jobs:
             flutter create --org com.example --project-name doomsday_trainer .
           fi
 
+      - name: Generate mustard star app icon
+        run: |
+          python3 - << 'PY'
+          import math, os
+          from PIL import Image, ImageDraw
+
+          def draw_star_icon(size, out_path):
+              img = Image.new("RGBA", (size, size), (24, 24, 28, 255))
+              draw = ImageDraw.Draw(img)
+              cx, cy = size / 2.0, size / 2.0
+              outer_r = size * 0.36
+              inner_r = size * 0.15
+              pts = []
+              for i in range(10):
+                  angle = -math.pi / 2.0 + i * math.pi / 5.0
+                  r = outer_r if i % 2 == 0 else inner_r
+                  pts.append((cx + r * math.cos(angle), cy + r * math.sin(angle)))
+              draw.polygon(pts, fill=(212, 160, 23, 255))
+              os.makedirs(os.path.dirname(out_path), exist_ok=True)
+              img.save(out_path)
+
+          densities = {
+              "mipmap-mdpi": 48,
+              "mipmap-hdpi": 72,
+              "mipmap-xhdpi": 96,
+              "mipmap-xxhdpi": 144,
+              "mipmap-xxxhdpi": 192,
+          }
+          for folder, px in densities.items():
+              draw_star_icon(px, f"android/app/src/main/res/{folder}/ic_launcher.png")
+          PY
+
       - name: Write Doomsday Trainer app
         run: |
           cat << 'EOF' > lib/main.dart
-          import 'dart:async';
           import 'dart:math';
           import 'package:flutter/material.dart';
 
@@ -70,21 +101,29 @@ jobs:
               '', 'Ocak', 'Şubat', 'Mart', 'Nisan', 'Mayıs', 'Haziran',
               'Temmuz', 'Ağustos', 'Eylül', 'Ekim', 'Kasım', 'Aralık'
             ];
+            static const _monthDoomsday = [
+              0, 3, 28, 14, 4, 9, 6, 11, 8, 5, 10, 7, 12
+            ];
 
-            late DateTime _currentDate;
+            DateTime? _currentDate;
+            int? _selectedIndex;
+            bool? _isCorrect;
+            bool _answered = false;
+
             String _feedback = '';
             String _lastTimeText = '-';
             int _correctCount = 0;
             int _totalCount = 0;
             double _totalSeconds = 0;
 
-            @override
-            void initState() {
-              super.initState();
-              _nextQuestion();
-            }
-
             bool _isLeap(int y) => (y % 4 == 0 && y % 100 != 0) || (y % 400 == 0);
+
+            int _janFebDoomsday(DateTime d) {
+              final base = _monthDoomsday[d.month];
+              if (d.month == 1) return _isLeap(d.year) ? 4 : 3;
+              if (d.month == 2) return _isLeap(d.year) ? 29 : 28;
+              return base;
+            }
 
             DateTime _pickWeightedDate() {
               for (final item in _retryQueue) {
@@ -110,103 +149,217 @@ jobs:
               return start.add(Duration(days: _rng.nextInt(span + 1)));
             }
 
-            void _nextQuestion() {
-              _currentDate = _pickWeightedDate();
-              _stopwatch
-                ..reset()
-                ..start();
+            void _askNextQuestion() {
+              setState(() {
+                _currentDate = _pickWeightedDate();
+                _selectedIndex = null;
+                _isCorrect = null;
+                _answered = false;
+                _feedback = '';
+                _stopwatch
+                  ..reset()
+                  ..start();
+              });
             }
 
             String _explainDoomsday(DateTime d) {
               final leap = _isLeap(d.year);
               final y = d.year % 100;
               final century = (d.year ~/ 100) * 100;
+
               int anchor;
               if (century == 1600 || century == 2000) {
-                anchor = 1;
+                anchor = 1; // Salı (0=Pzt..6=Paz)
               } else if (century == 1700) {
-                anchor = 3;
+                anchor = 3; // Perşembe
               } else if (century == 1800) {
-                anchor = 5;
+                anchor = 5; // Cumartesi
               } else {
-                anchor = 2;
+                anchor = 2; // Çarşamba (1900)
               }
+
               final twelves = y ~/ 12;
               final rem = y % 12;
               final fours = rem ~/ 4;
               final sum = anchor + twelves + rem + fours;
               final doomsdayIdx = sum % 7;
+              final anchorDay = _janFebDoomsday(d);
+              final diff = d.day - anchorDay;
               final correctIdx = (d.weekday - 1) % 7;
 
-              return [
-                leap ? '${d.year} artık yıldır.' : '${d.year} artık yıl değildir.',
-                'Yüzyıl başlangıcı: $anchor, 12’ler: $twelves, Kalan: $rem, 4’ler: $fours, Toplam: $sum',
-                'Yıl Doomsday’i: ${_days[doomsdayIdx]}',
-                'Doğru gün: ${_days[correctIdx]}',
-              ].join('\n');
+              final lines = <String>[
+                '*',
+                if (leap) '${d.year} artık yıldır.',
+                '${d.day} ${_months[d.month]} ${d.year} için;',
+                'Yüzyıl sabiti: $anchor',
+                '12’ler: $twelves',
+                'Kalan: $rem',
+                '4 sayısı: $fours',
+                'Toplam: $sum',
+                'Mod 7 dönüşümü: $doomsdayIdx. Yani ${_days[doomsdayIdx]}',
+                '${_months[d.month]} sabiti $anchorDay.',
+                '$anchorDay ${_months[d.month]} ${_days[doomsdayIdx]}’dir.',
+                diff >= 0
+                    ? '$diff gün sonra ${_days[correctIdx]} olur.'
+                    : '${diff.abs()} gün önce ${_days[correctIdx]} olur.',
+                '*',
+              ];
+              return lines.join('\n');
             }
 
             void _answer(int dayIndex) {
+              if (_currentDate == null || _answered) return;
               _stopwatch.stop();
+
               final elapsedSec = _stopwatch.elapsedMilliseconds / 1000.0;
-              final correctIndex = _currentDate.weekday - 1;
+              final correctIndex = _currentDate!.weekday - 1;
+              final ok = dayIndex == correctIndex;
 
               setState(() {
+                _answered = true;
+                _selectedIndex = dayIndex;
+                _isCorrect = ok;
                 _totalCount++;
                 _totalSeconds += elapsedSec;
                 _lastTimeText = '${elapsedSec.toStringAsFixed(2)} sn';
 
-                if (dayIndex == correctIndex) {
+                if (ok) {
                   _correctCount++;
-                  _feedback = 'Doğru! ($_lastTimeText)';
+                  _feedback = '';
                 } else {
                   final delay = 5 + _rng.nextInt(6);
-                  _retryQueue.add(RetryItem(_currentDate, delay));
-                  _feedback = 'Yanlış ($_lastTimeText) — $delay soru sonra tekrar sorulacak.\n${_explainDoomsday(_currentDate)}';
+                  _retryQueue.add(RetryItem(_currentDate!, delay));
+                  _feedback =
+                      'Yanlış (${_lastTimeText}) — $delay soru sonra tekrar sorulacak.\n${_explainDoomsday(_currentDate!)}';
                 }
-                _nextQuestion();
               });
+            }
+
+            void _showAuthorDialog() {
+              showDialog<void>(
+                context: context,
+                builder: (context) => AlertDialog(
+                  content: const Text(
+                    'Fatih Birinci',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
+                  ),
+                  actions: [
+                    TextButton(
+                      onPressed: () => Navigator.of(context).pop(),
+                      child: const Text('Tamam'),
+                    ),
+                  ],
+                ),
+              );
+            }
+
+            Color _buttonColor(int index) {
+              if (!_answered || _currentDate == null) {
+                return Colors.blueGrey.shade800;
+              }
+              final correctIndex = _currentDate!.weekday - 1;
+              if (_isCorrect == true && index == _selectedIndex) {
+                return Colors.green.shade600;
+              }
+              if (_isCorrect == false && index == _selectedIndex) {
+                return Colors.red.shade600;
+              }
+              if (_isCorrect == false && index == correctIndex) {
+                return Colors.green.shade800;
+              }
+              return Colors.blueGrey.shade900;
             }
 
             @override
             Widget build(BuildContext context) {
               final avg = _totalCount == 0 ? 0.0 : _totalSeconds / _totalCount;
-              final dateText = '${_currentDate.day} ${_months[_currentDate.month]} ${_currentDate.year}';
+              final dateText = _currentDate == null
+                  ? ''
+                  : '${_currentDate!.day} ${_months[_currentDate!.month]} ${_currentDate!.year}';
 
               return Scaffold(
-                appBar: AppBar(title: const Text('Doomsday Trainer')),
+                appBar: AppBar(
+                  title: const Text('Doomsday Trainer'),
+                  actions: [
+                    IconButton(
+                      icon: const Icon(Icons.help_outline),
+                      tooltip: 'Bilgi',
+                      onPressed: _showAuthorDialog,
+                    ),
+                  ],
+                ),
                 body: Padding(
                   padding: const EdgeInsets.all(16),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      Text('Skor: $_correctCount / $_totalCount  |  Son: $_lastTimeText  |  Ort: ${avg.toStringAsFixed(2)} sn'),
-                      const Spacer(),
-                      Text(dateText, textAlign: TextAlign.center, style: const TextStyle(fontSize: 32, fontWeight: FontWeight.bold)),
-                      const SizedBox(height: 8),
-                      const Text('Haftanın hangi günü?', textAlign: TextAlign.center),
-                      const Spacer(),
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 8,
-                        alignment: WrapAlignment.center,
-                        children: List.generate(7, (i) {
-                          return ElevatedButton(
-                            onPressed: () => _answer(i),
-                            child: Text(_days[i]),
-                          );
-                        }),
+                      Text(
+                        'Skor: $_correctCount / $_totalCount  |  Son: $_lastTimeText  |  Ort: ${avg.toStringAsFixed(2)} sn',
+                        style: const TextStyle(fontSize: 13),
                       ),
-                      const SizedBox(height: 16),
-                      if (_feedback.isNotEmpty)
-                        Container(
-                          padding: const EdgeInsets.all(12),
-                          decoration: BoxDecoration(
-                            color: Colors.white10,
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                          child: Text(_feedback),
+                      const Spacer(),
+                      if (_currentDate != null) ...[
+                        Text(
+                          dateText,
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(fontSize: 32, fontWeight: FontWeight.bold),
                         ),
+                        const SizedBox(height: 8),
+                        const Text('Haftanın hangi günü?', textAlign: TextAlign.center),
+                        const SizedBox(height: 20),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          alignment: WrapAlignment.center,
+                          children: List.generate(7, (i) {
+                            return ElevatedButton(
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: _buttonColor(i),
+                                foregroundColor: Colors.white,
+                              ),
+                              onPressed: _answered ? null : () => _answer(i),
+                              child: Text(_days[i]),
+                            );
+                          }),
+                        ),
+                        const SizedBox(height: 16),
+                        if (_answered && _isCorrect == true)
+                          const Text(
+                            'DOĞRU',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              color: Colors.greenAccent,
+                              fontSize: 28,
+                              fontWeight: FontWeight.bold,
+                              letterSpacing: 1.5,
+                            ),
+                          ),
+                        if (_answered && _feedback.isNotEmpty)
+                          Expanded(
+                            child: SingleChildScrollView(
+                              child: Container(
+                                padding: const EdgeInsets.all(12),
+                                decoration: BoxDecoration(
+                                  color: Colors.white10,
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                                child: Text(_feedback),
+                              ),
+                            ),
+                          ),
+                      ],
+                      const Spacer(),
+                      SizedBox(
+                        height: 52,
+                        child: FilledButton(
+                          onPressed: _askNextQuestion,
+                          child: const Text(
+                            'SOR',
+                            style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                          ),
+                        ),
+                      ),
                     ],
                   ),
                 ),
