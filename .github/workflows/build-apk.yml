@@ -78,6 +78,7 @@ jobs:
             int? _selectedIndex;
             bool? _isCorrect;
             bool _answered = false;
+            bool _hideDate = false;
 
             String _feedback = '';
             String _lastTimeText = '-';
@@ -87,15 +88,15 @@ jobs:
 
             bool _isLeap(int y) => (y % 4 == 0 && y % 100 != 0) || (y % 400 == 0);
 
-            int _dayIndexFromDateTime(DateTime d) => d.weekday % 7; // Pazar=0..Cumartesi=6
+            int _dayIndexFromDateTime(DateTime d) => d.weekday % 7;
 
             int _centuryAnchor(int year) {
               final century = (year ~/ 100) * 100;
-              if (century == 1900) return 3; // Çarşamba
-              if (century == 2000) return 2; // Salı
-              if (century == 1800) return 5; // Cuma
-              if (century == 1700) return 0; // Pazar
-              if (century == 1600) return 2; // Salı
+              if (century == 1900) return 3;
+              if (century == 2000) return 2;
+              if (century == 1800) return 5;
+              if (century == 1700) return 0;
+              if (century == 1600) return 2;
               return ((_dayIndexFromDateTime(DateTime(century, 1, 1)) + 2) % 7);
             }
 
@@ -136,6 +137,7 @@ jobs:
                 _selectedIndex = null;
                 _isCorrect = null;
                 _answered = false;
+                _hideDate = false;
                 _feedback = '';
                 _stopwatch
                   ..reset()
@@ -245,7 +247,9 @@ jobs:
               final avg = _totalCount == 0 ? 0.0 : _totalSeconds / _totalCount;
               final dateText = _currentDate == null
                   ? ''
-                  : '${_currentDate!.day} ${_months[_currentDate!.month]} ${_currentDate!.year}';
+                  : (_hideDate
+                      ? '• • • • • •'
+                      : '${_currentDate!.day} ${_months[_currentDate!.month]} ${_currentDate!.year}');
 
               return Scaffold(
                 appBar: AppBar(
@@ -319,6 +323,30 @@ jobs:
                           ),
                       ],
                       const Spacer(),
+                      if (_currentDate != null)
+                        Align(
+                          alignment: Alignment.centerRight,
+                          child: Padding(
+                            padding: const EdgeInsets.only(bottom: 10),
+                            child: OutlinedButton(
+                              style: OutlinedButton.styleFrom(
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(24),
+                                ),
+                                padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
+                              ),
+                              onPressed: () {
+                                setState(() {
+                                  _hideDate = !_hideDate;
+                                });
+                              },
+                              child: Text(
+                                _hideDate ? 'GÖSTER' : 'GİZLE',
+                                style: const TextStyle(fontWeight: FontWeight.w600),
+                              ),
+                            ),
+                          ),
+                        ),
                       SizedBox(
                         height: 52,
                         child: FilledButton(
