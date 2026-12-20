@@ -1,0 +1,225 @@
+name: Build APK
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.24.0'
+          channel: 'stable'
+
+      - name: Create starter Flutter app if missing
+        run: |
+          if [ ! -f "pubspec.yaml" ]; then
+            flutter create --org com.example --project-name doomsday_trainer .
+          fi
+
+      - name: Write Doomsday Trainer app
+        run: |
+          cat << 'EOF' > lib/main.dart
+          import 'dart:async';
+          import 'dart:math';
+          import 'package:flutter/material.dart';
+
+          void main() => runApp(const DoomsdayApp());
+
+          class DoomsdayApp extends StatelessWidget {
+            const DoomsdayApp({super.key});
+            @override
+            Widget build(BuildContext context) {
+              return MaterialApp(
+                debugShowCheckedModeBanner: false,
+                theme: ThemeData.dark(useMaterial3: true),
+                home: const TrainerPage(),
+              );
+            }
+          }
+
+          class RetryItem {
+            final DateTime date;
+            int remaining;
+            RetryItem(this.date, this.remaining);
+          }
+
+          class TrainerPage extends StatefulWidget {
+            const TrainerPage({super.key});
+            @override
+            State<TrainerPage> createState() => _TrainerPageState();
+          }
+
+          class _TrainerPageState extends State<TrainerPage> {
+            final Random _rng = Random();
+            final List<RetryItem> _retryQueue = [];
+            final Stopwatch _stopwatch = Stopwatch();
+
+            static const _days = [
+              'Pazartesi', 'Salı', 'Çarşamba', 'Perşembe', 'Cuma', 'Cumartesi', 'Pazar'
+            ];
+            static const _months = [
+              '', 'Ocak', 'Şubat', 'Mart', 'Nisan', 'Mayıs', 'Haziran',
+              'Temmuz', 'Ağustos', 'Eylül', 'Ekim', 'Kasım', 'Aralık'
+            ];
+
+            late DateTime _currentDate;
+            String _feedback = '';
+            String _lastTimeText = '-';
+            int _correctCount = 0;
+            int _totalCount = 0;
+            double _totalSeconds = 0;
+
+            @override
+            void initState() {
+              super.initState();
+              _nextQuestion();
+            }
+
+            bool _isLeap(int y) => (y % 4 == 0 && y % 100 != 0) || (y % 400 == 0);
+
+            DateTime _pickWeightedDate() {
+              for (final item in _retryQueue) {
+                item.remaining -= 1;
+              }
+              final idx = _retryQueue.indexWhere((e) => e.remaining <= 0);
+              if (idx != -1) {
+                return _retryQueue.removeAt(idx).date;
+              }
+
+              final r = _rng.nextDouble();
+              DateTime start, end;
+              if (r < 0.50) {
+                start = DateTime(1900, 1, 1); end = DateTime(1999, 12, 31);
+              } else if (r < 0.80) {
+                start = DateTime(2000, 1, 1); end = DateTime(2030, 12, 31);
+              } else if (r < 0.90) {
+                start = DateTime(1800, 1, 1); end = DateTime(1899, 12, 31);
+              } else {
+                start = DateTime(1600, 1, 1); end = DateTime(1799, 12, 31);
+              }
+              final span = end.difference(start).inDays;
+              return start.add(Duration(days: _rng.nextInt(span + 1)));
+            }
+
+            void _nextQuestion() {
+              _currentDate = _pickWeightedDate();
+              _stopwatch
+                ..reset()
+                ..start();
+            }
+
+            String _explainDoomsday(DateTime d) {
+              final leap = _isLeap(d.year);
+              final y = d.year % 100;
+              final century = (d.year ~/ 100) * 100;
+              int anchor;
+              if (century == 1600 || century == 2000) {
+                anchor = 1;
+              } else if (century == 1700) {
+                anchor = 3;
+              } else if (century == 1800) {
+                anchor = 5;
+              } else {
+                anchor = 2;
+              }
+              final twelves = y ~/ 12;
+              final rem = y % 12;
+              final fours = rem ~/ 4;
+              final sum = anchor + twelves + rem + fours;
+              final doomsdayIdx = sum % 7;
+              final correctIdx = (d.weekday - 1) % 7;
+
+              return [
+                leap ? '${d.year} artık yıldır.' : '${d.year} artık yıl değildir.',
+                'Yüzyıl başlangıcı: $anchor, 12’ler: $twelves, Kalan: $rem, 4’ler: $fours, Toplam: $sum',
+                'Yıl Doomsday’i: ${_days[doomsdayIdx]}',
+                'Doğru gün: ${_days[correctIdx]}',
+              ].join('\n');
+            }
+
+            void _answer(int dayIndex) {
+              _stopwatch.stop();
+              final elapsedSec = _stopwatch.elapsedMilliseconds / 1000.0;
+              final correctIndex = _currentDate.weekday - 1;
+
+              setState(() {
+                _totalCount++;
+                _totalSeconds += elapsedSec;
+                _lastTimeText = '${elapsedSec.toStringAsFixed(2)} sn';
+
+                if (dayIndex == correctIndex) {
+                  _correctCount++;
+                  _feedback = 'Doğru! ($_lastTimeText)';
+                } else {
+                  final delay = 5 + _rng.nextInt(6);
+                  _retryQueue.add(RetryItem(_currentDate, delay));
+                  _feedback = 'Yanlış ($_lastTimeText) — $delay soru sonra tekrar sorulacak.\n${_explainDoomsday(_currentDate)}';
+                }
+                _nextQuestion();
+              });
+            }
+
+            @override
+            Widget build(BuildContext context) {
+              final avg = _totalCount == 0 ? 0.0 : _totalSeconds / _totalCount;
+              final dateText = '${_currentDate.day} ${_months[_currentDate.month]} ${_currentDate.year}';
+
+              return Scaffold(
+                appBar: AppBar(title: const Text('Doomsday Trainer')),
+                body: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Text('Skor: $_correctCount / $_totalCount  |  Son: $_lastTimeText  |  Ort: ${avg.toStringAsFixed(2)} sn'),
+                      const Spacer(),
+                      Text(dateText, textAlign: TextAlign.center, style: const TextStyle(fontSize: 32, fontWeight: FontWeight.bold)),
+                      const SizedBox(height: 8),
+                      const Text('Haftanın hangi günü?', textAlign: TextAlign.center),
+                      const Spacer(),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        alignment: WrapAlignment.center,
+                        children: List.generate(7, (i) {
+                          return ElevatedButton(
+                            onPressed: () => _answer(i),
+                            child: Text(_days[i]),
+                          );
+                        }),
+                      ),
+                      const SizedBox(height: 16),
+                      if (_feedback.isNotEmpty)
+                        Container(
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: Colors.white10,
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Text(_feedback),
+                        ),
+                    ],
+                  ),
+                ),
+              );
+            }
+          }
+          EOF
+
+      - name: Build release APK
+        run: flutter build apk --release
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: doomsday-apk
+          path: build/app/outputs/flutter-apk/app-release.apk
